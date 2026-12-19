@@ -16,6 +16,9 @@ jobs:
   deploy:
     name: CloudFormation Deploy
     runs-on: ubuntu-latest
+    env:
+      # One key per commit: CloudFormation only updates the Lambdas when the key changes
+      LAMBDA_CODE_KEY: lambda-${{ github.sha }}.zip
 
     steps:
       - uses: actions/checkout@v4
@@ -44,8 +47,22 @@ jobs:
           # Install prod-only deps in lambda-pkg/ outside the workspace to avoid hoisting
           cp backend/package.json lambda-pkg/package.json
           cd lambda-pkg && npm install --omit=dev --ignore-scripts && rm package.json && cd ..
-          zip -r lambda.zip lambda-pkg/
+          # Handlers are resolved from the ZIP root (dist/handlers/...)
+          (cd lambda-pkg && zip -qr ../lambda.zip .)
           echo "Lambda ZIP size: $(du -sh lambda.zip | cut -f1)"
+
+      - name: Check every handler loads from the ZIP
+        env:
+          AWS_REGION: eu-west-3
+        run: |
+          unzip -q lambda.zip -d lambda-check
+          HANDLERS=$(grep -hoE 'Handler: dist/\S+' cloudformation/*.yaml | awk '{print $2}' | sort -u)
+          test -n "$HANDLERS"
+          cd lambda-check
+          for h in $HANDLERS; do
+            node -e 'const h = process.argv[1]; const i = h.lastIndexOf("."); if (typeof require("./" + h.slice(0, i))[h.slice(i + 1)] !== "function") throw new Error("no handler: " + h)' "$h"
+            echo "ok $h"
+          done
 
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
@@ -57,13 +74,14 @@ jobs:
       - name: Upload Lambda ZIP to S3
         run: |
           ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-          aws s3 cp lambda.zip s3://vigilo-lambda-code-${ACCOUNT_ID}/lambda.zip
+          aws s3 cp lambda.zip "s3://vigilo-lambda-code-${ACCOUNT_ID}/${LAMBDA_CODE_KEY}"
 
       - name: Deploy DataStack
         run: |
           aws cloudformation deploy \
             --template-file cloudformation/data-stack.yaml \
             --stack-name DataStack \
+            --parameter-overrides LambdaCodeKey="$LAMBDA_CODE_KEY" \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset
 
@@ -72,6 +90,7 @@ jobs:
           aws cloudformation deploy \
             --template-file cloudformation/api-stack.yaml \
             --stack-name ApiStack \
+            --parameter-overrides LambdaCodeKey="$LAMBDA_CODE_KEY" \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset
 
