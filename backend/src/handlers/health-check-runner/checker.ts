@@ -52,21 +52,22 @@ export async function checkMonitor(monitor: Monitor): Promise<CheckResult> {
 
 /**
  * Runs tasks with a concurrency limit (prevent Lambda network exhaustion).
+ * Results keep the order of `tasks`: callers match them to monitors by index.
  */
 export async function runWithConcurrencyLimit<T>(
   tasks: (() => Promise<T>)[],
   limit: number,
 ): Promise<PromiseSettledResult<T>[]> {
-  const results: PromiseSettledResult<T>[] = [];
-  const queue = [...tasks];
+  const results = new Array<PromiseSettledResult<T>>(tasks.length);
+  const queue = [...tasks.entries()];
   const active = new Set<Promise<void>>();
 
   while (queue.length > 0 || active.size > 0) {
     while (queue.length > 0 && active.size < limit) {
-      const task = queue.shift()!;
+      const [idx, task] = queue.shift()!;
       const p: Promise<void> = task().then(
-        (value) => { results.push({ status: 'fulfilled', value }); },
-        (reason) => { results.push({ status: 'rejected', reason }); },
+        (value) => { results[idx] = { status: 'fulfilled', value }; },
+        (reason) => { results[idx] = { status: 'rejected', reason }; },
       ).finally(() => { active.delete(p); });
       active.add(p);
     }

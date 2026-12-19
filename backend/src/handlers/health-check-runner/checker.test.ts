@@ -28,6 +28,21 @@ describe('runWithConcurrencyLimit', () => {
     expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
   });
 
+  it('returns results in task order, not completion order', async () => {
+    const delays = [30, 60, 5];
+    const tasks = delays.map((ms, idx) => async () => {
+      await new Promise((r) => setTimeout(r, ms));
+      if (idx === 1) throw new Error('slow failure');
+      return idx;
+    });
+
+    const results = await runWithConcurrencyLimit(tasks, 10);
+
+    expect(results[0]).toEqual({ status: 'fulfilled', value: 0 });
+    expect(results[1].status).toBe('rejected');
+    expect(results[2]).toEqual({ status: 'fulfilled', value: 2 });
+  });
+
   it('respects concurrency limit', async () => {
     let concurrent = 0;
     let maxConcurrent = 0;
